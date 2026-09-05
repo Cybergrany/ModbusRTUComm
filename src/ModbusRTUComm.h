@@ -37,10 +37,12 @@ class ModbusRTUComm {
     // T3.5 remains the authoritative frame boundary. If multiple frames were
     // already queued before they could be serviced, their historical gaps are
     // no longer observable; CRC-valid structural candidates are then used to
-    // preserve the trailing bytes for the next read. The one-argument reader
-    // remains unchanged.
+    // preserve the trailing bytes for the next read. Standard request/response
+    // shapes are recognized internally; additionalFrameCandidate may supply
+    // custom shapes (or be NULL). usedBufferedCandidate reports extraction
+    // without an observed gap, so the caller can apply its response policy.
+    // The one-argument reader remains unchanged.
     ModbusRTUCommError readAdu(ModbusADU& adu,
-                               ModbusRTUFrameCandidateFn frameCandidate,
                                ModbusRTUFrameCandidateFn additionalFrameCandidate,
                                bool& usedBufferedCandidate);
     bool writeAdu(ModbusADU& adu);

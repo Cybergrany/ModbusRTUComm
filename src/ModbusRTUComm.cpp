@@ -204,10 +204,6 @@ void ModbusRTUComm::begin(unsigned long baud, uint32_t config) {
   _rxOverflowCount.store(0, MBUS_MEM_RELAXED);
   _rxReadableHint.store(false, MBUS_MEM_RELAXED);
   _lastRxByteUs.store(0, MBUS_MEM_RELAXED);
-  _lastAcceptedLen = 0;
-  _lastAcceptedUs = 0;
-  _lastAcceptedTxSeq = 0;
-  _txSeq = 0;
   _oneShotPostGapUs = 0;
   _timedOutPending = TimedOutPending{};
 #if MBUS_RTU_RX_THREAD_STACK_WATERMARK_ACTIVE
@@ -816,28 +812,6 @@ bool ModbusRTUComm::_frameMatchesRequest(const FrameView& frame, uint8_t expecte
   return fc == static_cast<uint8_t>(expectedFc | 0x80U);
 }
 
-bool ModbusRTUComm::_isRecentDuplicate(const FrameView& frame) const {
-  if (_lastAcceptedLen == 0 || frame.len != _lastAcceptedLen) {
-    return false;
-  }
-  if (_lastAcceptedTxSeq == _txSeq) {
-    return false;
-  }
-  if ((frame.last_us - _lastAcceptedUs) > MBUS_RTU_DEDUPE_WINDOW_US) {
-    return false;
-  }
-  return memcmp(frame.data, _lastAcceptedFrame, frame.len) == 0;
-}
-
-void ModbusRTUComm::_rememberAcceptedFrame(const FrameView& frame) {
-  _lastAcceptedLen = frame.len;
-  _lastAcceptedUs = frame.last_us;
-  _lastAcceptedTxSeq = _txSeq;
-  if (frame.len > 0) {
-    memcpy(_lastAcceptedFrame, frame.data, frame.len);
-  }
-}
-
 void ModbusRTUComm::_armTimedOutPending(ModbusADU& reqAdu, uint32_t nowUs, uint32_t graceUs) {
   _timedOutPending = TimedOutPending{};
 
@@ -1042,7 +1016,7 @@ uint32_t ModbusRTUComm::_computeLateGraceUs() const {
 // readAdu transaction contract:
 // - Parse RTU responses from a continuous byte stream (possibly multi-frame).
 // - Preserve operator-visible terminal errors (timeout/frame/crc).
-// - Keep recovered anomalies internal (late/duplicate/stray/t15).
+// - Keep recovered anomalies internal (late/stray/t15).
 // - Always drain to RTU-idle before returning (success or failure).
 ModbusRTUCommError ModbusRTUComm::readAdu(ModbusADU& adu) {
   const uint8_t expectedUnit = adu.getUnitId();
@@ -1378,14 +1352,8 @@ ModbusRTUCommError ModbusRTUComm::readAdu(ModbusADU& adu) {
 
         ctx.last_byte_us = ctx.pending_frame.last_us;
 
-        if (_isRecentDuplicate(ctx.pending_frame)) {
-#if defined(MBUS_DETAILED_METRICS) && MBUS_DETAILED_METRICS
-          _dbg.recovered_duplicate_count++;
-#endif
-          resumeAfterProcessedCandidate(nowUs);
-          continue;
-        }
-
+        // Consecutive requests may legitimately have identical responses.
+        // RTU has no transaction ID; payload equality cannot identify a replay.
         if (_frameMatchesRequest(ctx.pending_frame, expectedUnit, expectedFc)) {
           // Only this path commits ADU output and marks terminal success.
           if (ctx.late_window) {
@@ -1400,7 +1368,6 @@ ModbusRTUCommError ModbusRTUComm::readAdu(ModbusADU& adu) {
             adu.rtu[i] = ctx.pending_frame.data[i];
           }
           adu.setRtuLen(ctx.pending_frame.len);
-          _rememberAcceptedFrame(ctx.pending_frame);
           _timedOutPending.valid = false;
           ctx.saw_match = true;
           transition(RxTxnState::DRAIN);
@@ -1605,7 +1572,6 @@ bool ModbusRTUComm::writeAdu(ModbusADU& adu) {
   }
 
   _lastTrafficMs.store(MbusPlatform::millisNow(), MBUS_MEM_RELAXED);
-  _txSeq++;
 
 #if defined(MBUS_DETAILED_METRICS) && MBUS_DETAILED_METRICS
   _dbg.last_tx_done_us = MbusPlatform::microsNow();

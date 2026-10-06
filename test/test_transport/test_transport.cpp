@@ -5,7 +5,6 @@
 #include <vector>
 
 #define MBUS_DETAILED_METRICS 1
-#define MBUS_RTU_DEDUPE_WINDOW_US 20000UL
 #ifndef MBUS_RTU_PLATFORM_TRACE
 #define MBUS_RTU_PLATFORM_TRACE 1
 #endif
@@ -208,12 +207,12 @@ std::vector<uint8_t> makeFrame(uint8_t unit, uint8_t fc, std::initializer_list<u
   return out;
 }
 
-std::vector<uint8_t> makeRegisterReadResponse(uint8_t unit, uint16_t quantity) {
+std::vector<uint8_t> makeRegisterReadResponse(uint8_t unit, uint16_t quantity, uint8_t fc = 0x03) {
   std::vector<uint8_t> out;
   const uint16_t byteCount = static_cast<uint16_t>(quantity * 2U);
   out.reserve(static_cast<std::size_t>(byteCount) + 5U);
   out.push_back(unit);
-  out.push_back(0x03);
+  out.push_back(fc);
   out.push_back(static_cast<uint8_t>(byteCount));
   for (uint16_t i = 0; i < quantity; ++i) {
     out.push_back(highByte(i));
@@ -1001,35 +1000,113 @@ void test_crc_error_resyncs_and_accepts_next_frame() {
   TEST_ASSERT_TRUE(comm.debugInfo().recovered_parse_count >= 1);
 }
 
-// E5: Duplicate prior response in short window should be ignored for the new
-// transaction; next matching response must still succeed.
-void test_duplicate_within_window_is_dropped_for_next_tx() {
+// At production timing these replies finish less than 4 ms apart. Every
+// response belongs to a newly transmitted request, even when all bytes match.
+void check_identical_register_responses(uint8_t fc, bool changeAddress) {
+  resetTestClock();
+  ScriptedStream serial;
+  serial.setFlushCostUs(320); // eight request bytes at 250 kbaud, 8N1
+  ModbusRTUComm comm(serial);
+  comm.begin(250000, SERIAL_8N1);
+  comm.setTimeout(4);
+  const auto response = makeFrame(41, fc, {0x02, 0x00, 0x00});
+  uint32_t previousReplyUs = 0;
+
+  for (uint16_t i = 0; i < 64; ++i) {
+    arduino_test::advance_us(150);
+    ModbusADU request;
+    setReadReq(request, 41, fc, changeAddress ? 8 + i : 8, 1);
+    TEST_ASSERT_TRUE(comm.writeAdu(request));
+    const uint32_t replyUs = arduino_test::now_us() + 200;
+    if (i != 0) {
+      TEST_ASSERT_LESS_THAN_UINT32(4000, replyUs - previousReplyUs);
+    }
+    previousReplyUs = replyUs;
+    serial.pushBytes(response, replyUs, 40);
+    TEST_ASSERT_EQUAL_UINT8(MODBUS_RTU_COMM_SUCCESS, comm.readAdu(request));
+    TEST_ASSERT_EQUAL_UINT8(2, request.data[0]);
+    TEST_ASSERT_EQUAL_UINT16(0, request.getDataRegister(1));
+  }
+}
+
+void test_identical_input_values_across_registers_are_accepted() {
+  check_identical_register_responses(0x04, true);
+}
+
+void test_unchanged_input_register_can_be_polled_again() {
+  check_identical_register_responses(0x04, false);
+}
+
+void test_identical_holding_values_across_registers_are_accepted() {
+  check_identical_register_responses(0x03, true);
+}
+
+void test_identical_write_acknowledgements_are_accepted() {
+  resetTestClock();
+  ScriptedStream serial;
+  serial.setFlushCostUs(320);
+  ModbusRTUComm comm(serial);
+  comm.begin(250000, SERIAL_8N1);
+  comm.setTimeout(4);
+  const auto response = makeFrame(42, 0x06, {0x00, 0x08, 0x00, 0x01});
+  for (unsigned i = 0; i < 3; ++i) {
+    ModbusADU request;
+    setReadReq(request, 42, 0x06, 8, 1); // FC06 address and value
+    TEST_ASSERT_TRUE(comm.writeAdu(request));
+    serial.pushBytes(response, arduino_test::now_us() + 200, 40);
+    TEST_ASSERT_EQUAL_UINT8(MODBUS_RTU_COMM_SUCCESS, comm.readAdu(request));
+    TEST_ASSERT_EQUAL_UINT16(8, request.getDataRegister(0));
+    TEST_ASSERT_EQUAL_UINT16(1, request.getDataRegister(2));
+  }
+}
+
+// A first-byte deadline is not a deadline for the whole 133-byte reply.
+void test_audio_status_block_completes_with_four_ms_start_timeout() {
+  resetTestClock();
+  ScriptedStream serial;
+  serial.setFlushCostUs(320);
+  ModbusRTUComm comm(serial);
+  comm.begin(250000, SERIAL_8N1);
+  comm.setTimeout(4);
+  const auto response = makeRegisterReadResponse(41, 64, 0x04);
+  for (unsigned i = 0; i < 2; ++i) {
+    ModbusADU request;
+    setReadReq(request, 41, 0x04, 8, 64);
+    const uint32_t startUs = arduino_test::now_us();
+    TEST_ASSERT_TRUE(comm.writeAdu(request));
+    serial.pushBytes(response, arduino_test::now_us() + 200, 40);
+    TEST_ASSERT_EQUAL_UINT8(MODBUS_RTU_COMM_SUCCESS, comm.readAdu(request));
+    TEST_ASSERT_EQUAL_UINT16(133, request.getRtuLen());
+    TEST_ASSERT_EQUAL_UINT16(63, request.getDataRegister(127));
+    TEST_ASSERT_GREATER_THAN_UINT32(4000, arduino_test::now_us() - startUs);
+    TEST_ASSERT_LESS_THAN_UINT32(10000, arduino_test::now_us() - startUs);
+  }
+}
+
+void test_stale_response_before_next_request_is_drained() {
   resetTestClock();
   ScriptedStream serial;
   ModbusRTUComm comm(serial);
-  comm.begin(9600);
-  comm.setTimeout(20);
+  comm.begin(250000, SERIAL_8N1);
+  comm.setTimeout(4);
 
-  ModbusADU req1;
-  setReadReq(req1, 0x44, 0x03, 0, 1);
-  TEST_ASSERT_TRUE(comm.writeAdu(req1));
-  const auto resp1 = makeFrame(0x44, 0x03, {0x02, 0x00, 0x61});
-  uint32_t t = arduino_test::now_us() + 200;
-  serial.pushBytes(resp1, t, 35);
-  TEST_ASSERT_EQUAL_UINT8(MODBUS_RTU_COMM_SUCCESS, comm.readAdu(req1));
+  ModbusADU request;
+  setReadReq(request, 41, 0x04, 8, 1);
+  TEST_ASSERT_TRUE(comm.writeAdu(request));
+  const auto oldResponse = makeFrame(41, 0x04, {0x02, 0x00, 0x61});
+  serial.pushBytes(oldResponse, arduino_test::now_us() + 200, 40);
+  TEST_ASSERT_EQUAL_UINT8(MODBUS_RTU_COMM_SUCCESS, comm.readAdu(request));
 
-  ModbusADU req2;
-  setReadReq(req2, 0x44, 0x03, 0, 2);
-  TEST_ASSERT_TRUE(comm.writeAdu(req2));
-  const auto resp2 = makeFrame(0x44, 0x03, {0x04, 0x00, 0x71, 0x00, 0x72});
-  t = arduino_test::now_us() + 200;
-  serial.pushBytes(resp1, t, 35); // duplicate of prior successful response
-  serial.pushBytes(resp2, t + static_cast<uint32_t>(resp1.size() * 35 + 200), 35);
-
-  const ModbusRTUCommError err2 = comm.readAdu(req2);
-  TEST_ASSERT_EQUAL_UINT8(MODBUS_RTU_COMM_SUCCESS, err2);
-  TEST_ASSERT_EQUAL_UINT8(0x04, req2.data[0]); // accepted frame is the current response
-  TEST_ASSERT_TRUE(comm.debugInfo().recovered_duplicate_count >= 1);
+  // An extra old response is waiting before TX. Boundary draining must remove
+  // it without relying on its bytes or poisoning the next transaction.
+  serial.pushBytes(oldResponse, arduino_test::now_us(), 0);
+  setReadReq(request, 41, 0x04, 9, 1);
+  TEST_ASSERT_TRUE(comm.writeAdu(request));
+  const auto currentResponse = makeFrame(41, 0x04, {0x02, 0x00, 0x72});
+  serial.pushBytes(currentResponse, arduino_test::now_us() + 200, 40);
+  TEST_ASSERT_EQUAL_UINT8(MODBUS_RTU_COMM_SUCCESS, comm.readAdu(request));
+  TEST_ASSERT_EQUAL_UINT16(0x72, request.getDataRegister(1));
+  TEST_ASSERT_TRUE(comm.debugInfo().recovered_drain_drop_count >= 1);
 }
 
 // Pre-buffered RX bytes can legitimately have timestamps that predate the readAdu()
@@ -1760,7 +1837,12 @@ void run_modbus_rtu_transport_tests() {
   RUN_TEST(test_timeout_with_rx_activity_is_classified);
   RUN_TEST(test_t15_violation_drops_bad_segment_then_resyncs);
   RUN_TEST(test_crc_error_resyncs_and_accepts_next_frame);
-  RUN_TEST(test_duplicate_within_window_is_dropped_for_next_tx);
+  RUN_TEST(test_identical_input_values_across_registers_are_accepted);
+  RUN_TEST(test_unchanged_input_register_can_be_polled_again);
+  RUN_TEST(test_identical_holding_values_across_registers_are_accepted);
+  RUN_TEST(test_identical_write_acknowledgements_are_accepted);
+  RUN_TEST(test_audio_status_block_completes_with_four_ms_start_timeout);
+  RUN_TEST(test_stale_response_before_next_request_is_drained);
   RUN_TEST(test_prefetched_frame_timestamps_do_not_underflow_debug_metrics);
   RUN_TEST(test_broadcast_write_enforces_turnaround_gap);
   RUN_TEST(test_consecutive_fc69_pages_preserve_first_no_reply_gate);

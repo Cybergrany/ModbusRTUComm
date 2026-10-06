@@ -21,7 +21,7 @@ Use this library when you are:
 ## What this fork adds
 
 - **Continuous buffered receive and recovery.** Timestamped ingress separates
-  frames at T1.5/T3.5 boundaries and classifies late, duplicate, stray,
+  frames at T1.5/T3.5 boundaries and classifies late, stray,
   overflowed, CRC-invalid, and malformed input. This helps long-running
   multidrop systems recover without restarting the transport. A wrap-safe
   transaction ceiling also bounds stale ingress or continuous non-matching
@@ -95,6 +95,14 @@ ModbusRTUCommError readOneHoldingRegister(uint8_t unit, uint16_t address,
 `writeAdu()` updates the CRC. It returns `false` if the frame cannot be fully
 written or drained. `readAdu()` uses the unit and function already stored in
 the ADU to identify the expected response.
+
+Consecutive requests may return identical bytes, including reads of different
+registers with the same value. The transport accepts these replies; RTU has no
+transaction ID and read responses do not echo the requested register address.
+It drains input to idle at transaction boundaries instead of guessing whether a
+response is stale from its payload. The protocol layer still validates response
+lengths and echoed write fields. A delayed reply that arrives inside a later,
+indistinguishable transaction cannot be identified by payload comparison.
 
 ## Result values
 

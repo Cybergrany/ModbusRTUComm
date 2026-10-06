@@ -12,7 +12,9 @@ Coverage includes:
   toggled per transmission;
 - T1.5/T3.5 boundaries, maximum legal FC03 response timing, and one-frame TX
   operation budget;
-- first-byte timeout, late grace, duplicate/stray recovery, CRC/frame error
+- repeated identical FC03/FC04 replies and write acknowledgements at 250 kbaud,
+  plus stale replies drained before the next request;
+- first-byte timeout, late grace, stray recovery, CRC/frame error
   precedence, buffer cleanup, micros rollover, stale queued timestamps after
   the signed half-range, and the transaction-wide recovery escape;
 - one-shot pre/post zero/maximum/consumption behavior on success and failure;

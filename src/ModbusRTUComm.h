@@ -132,10 +132,6 @@
   #endif
 #endif
 
-#ifndef MBUS_RTU_DEDUPE_WINDOW_US
-#define MBUS_RTU_DEDUPE_WINDOW_US 4000UL
-#endif
-
 #ifndef MBUS_RTU_LATE_GRACE_US_MIN
 #define MBUS_RTU_LATE_GRACE_US_MIN 2000UL
 #endif
@@ -271,7 +267,6 @@ class ModbusRTUComm {
       uint32_t timeout_with_parse_err_count = 0;
       uint32_t late_match_after_timeout_count = 0;
 
-      uint32_t recovered_duplicate_count = 0;
       uint32_t recovered_stray_count = 0;
       uint32_t recovered_late_count = 0;
       uint32_t recovered_t15_count = 0;
@@ -432,13 +427,6 @@ class ModbusRTUComm {
     uint8_t _extractScratchBytes[256]{};
     uint32_t _extractScratchTs[256]{};
 
-    // Transaction + dedupe history
-    uint32_t _txSeq = 0;
-    uint32_t _lastAcceptedTxSeq = 0;
-    uint8_t _lastAcceptedFrame[256]{};
-    uint16_t _lastAcceptedLen = 0;
-    uint32_t _lastAcceptedUs = 0;
-
     // helper: yields after the first 100 us of silence
     static const unsigned long YIELD_MIN_US = 100;
     unsigned long yieldThreshold = YIELD_MIN_US;
@@ -478,8 +466,6 @@ class ModbusRTUComm {
     uint16_t _crc16(const uint8_t* buf, uint16_t lenWithoutCrc) const;
 
     bool _frameMatchesRequest(const FrameView& frame, uint8_t expectedUnit, uint8_t expectedFc) const;
-    bool _isRecentDuplicate(const FrameView& frame) const;
-    void _rememberAcceptedFrame(const FrameView& frame);
 
     void _armTimedOutPending(ModbusADU& reqAdu, uint32_t nowUs, uint32_t graceUs);
     void _expireTimedOutPending(uint32_t nowUs);

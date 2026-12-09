@@ -21,6 +21,9 @@
 // can use this capability when they need to distinguish the long-idle-safe
 // scheduler from older compatible transports.
 #define MBUS_RTU_COMM_HAS_WRAP_SAFE_TX_GATE 1
+#if defined(MBUS_CONGESTION_DIAG) && MBUS_CONGESTION_DIAG
+#define MBUS_RTU_COMM_HAS_TX_GATE_SNAPSHOT 1
+#endif
 
 #ifndef MASTER_RTU_EXTRA_GAP_US
 #define MASTER_RTU_EXTRA_GAP_US 0UL
@@ -222,6 +225,13 @@ class ModbusRTUComm {
     void setPostTxGapUsOnce(unsigned long extraGapUs);
     ModbusRTUCommError readAdu(ModbusADU& adu);
     bool writeAdu(ModbusADU& adu);
+#if defined(MBUS_RTU_COMM_HAS_TX_GATE_SNAPSHOT)
+    // Sample on the transport owner immediately after a transaction, using its
+    // wrapping micros clock. Later RX activity can require additional silence.
+    uint32_t remainingTxGateUs(uint32_t nowUs) const {
+      return _remainingTxGateUs(nowUs);
+    }
+#endif
 #if MBUS_RTU_RX_THREAD_STACK_WATERMARK_ACTIVE
     struct RxThreadStackSnapshot {
       uint32_t sizeBytes = 0;

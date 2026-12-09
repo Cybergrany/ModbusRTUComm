@@ -23,6 +23,10 @@
 #error "Production profile must compile detailed metrics out"
 #endif
 
+#ifdef MBUS_RTU_COMM_HAS_TX_GATE_SNAPSHOT
+#error "Production profile must compile TX gate diagnostics out"
+#endif
+
 #if !defined(MBUS_RTU_COMM_HAS_ONE_SHOT_GAPS) || \
     MBUS_RTU_COMM_HAS_ONE_SHOT_GAPS != 1
 #error "Production profile requires one-shot scheduling gaps"

@@ -98,6 +98,8 @@ void test_drain_failure_restores_de_and_consumes_post_gap() {
   TEST_ASSERT_EQUAL_UINT32(0U, comm._oneShotPostGapUs);
   TEST_ASSERT_EQUAL_UINT8(MODBUS_RTU_COMM_FRAME_ERROR,
                           comm.debugInfo().last_err);
+  TEST_ASSERT_EQUAL_UINT32(1750U + 150U + 4000U,
+      comm.remainingTxGateUs(comm._txGateStartedUs));
   TEST_ASSERT_GREATER_OR_EQUAL_UINT32(
       comm._frameTimeout + 4000U - 64U,
       comm._remainingTxGateUs(arduino_test::now_us()));
@@ -108,6 +110,49 @@ void test_drain_failure_restores_de_and_consumes_post_gap() {
   TEST_ASSERT_EQUAL_UINT8_ARRAY(expected, stream.tx.data(), sizeof(expected));
 }
 
+void test_observe_field_holdoff_after_fc69_and_ack() {
+  arduino_test::reset_time();
+  arduino_test::set_micros_step(4U);
+  failure_platform_test::reset();
+  FailureStream stream;
+  ModbusRTUComm comm(stream);
+  comm.begin(250000, SERIAL_8N1);
+  comm.setTimeout(20);
+
+  ModbusADU visual;
+  visual.setUnitId(0);
+  visual.setFunctionCode(0x45);
+  visual.data[0] = 17;
+  visual.data[1] = 5;
+  visual.setDataRegister(2, 0);
+  visual.setDataRegister(4, 0xff00);
+  visual.setDataLen(6);
+  TEST_ASSERT_TRUE(comm.writeAdu(visual));
+  TEST_ASSERT_EQUAL_UINT32(1900U, comm.remainingTxGateUs(comm._txGateStartedUs));
+  TEST_ASSERT_EQUAL_UINT32(0U, comm.remainingTxGateUs(comm._txGateStartedUs + 1900U));
+
+  ModbusADU request;
+  prepareRead(request);
+  TEST_ASSERT_TRUE(comm.writeAdu(request));
+  ModbusADU reply;
+  reply.setUnitId(0x11);
+  reply.setFunctionCode(3);
+  reply.data[0] = 6;
+  for (uint8_t i = 1; i <= 6; ++i) reply.data[i] = i;
+  reply.setDataLen(7);
+  reply.updateCrc();
+  for (uint16_t i = 0; i < reply.getRtuLen(); ++i) {
+    arduino_test::advance_us(40);
+    comm._pushRxByte(reply.rtu[i], arduino_test::now_us());
+  }
+  TEST_ASSERT_EQUAL_UINT8(MODBUS_RTU_COMM_SUCCESS, comm.readAdu(request));
+  TEST_ASSERT_EQUAL_UINT32(150U, comm.remainingTxGateUs(comm._txGateStartedUs));
+  comm._replaceTxGate(UINT32_MAX - 49U, 150U);
+  TEST_ASSERT_EQUAL_UINT32(75U, comm.remainingTxGateUs(25U));
+  comm._expireTxGateByCoarseAge(comm._txGateStartedMs + 2U);
+  TEST_ASSERT_EQUAL_UINT32(0U, comm.remainingTxGateUs(25U));
+}
+
 }  // namespace
 
 void setUp() {}
@@ -116,5 +161,6 @@ void tearDown() {}
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_drain_failure_restores_de_and_consumes_post_gap);
+  RUN_TEST(test_observe_field_holdoff_after_fc69_and_ack);
   return UNITY_END();
 }
